@@ -1,5 +1,11 @@
 # thor_cumotion_nvblox
 
+[![GitHub repo](https://img.shields.io/badge/GitHub-BasuHela%2Fthor__cumotion__nvblox-181717?logo=github)](https://github.com/BasuHela/thor_cumotion_nvblox)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
+[![Isaac ROS 4.5](https://img.shields.io/badge/Isaac%20ROS-4.5-76B900)](https://nvidia-isaac-ros.github.io/)
+[![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy-22314E)](https://docs.ros.org/en/jazzy/)
+[![Platform: Jetson AGX Thor](https://img.shields.io/badge/Platform-Jetson%20AGX%20Thor-green)](https://www.nvidia.com/en-us/autonomous-machines/embedded-systems/jetson-thor/)
+
 Minimal, reproducible setup to run **NVIDIA Isaac ROS cuMotion + nvblox** on a
 **Jetson AGX Thor** with **Intel RealSense D435** depth cameras.
 
