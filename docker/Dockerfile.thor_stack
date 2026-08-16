@@ -1,0 +1,60 @@
+ARG BASE_IMAGE=nvcr.io/nvidia/isaac/ros:isaac_ros_89df02a734965ed64c227ef531c09d65-arm64-jetpack
+FROM ${BASE_IMAGE}
+
+# Minimal Isaac ROS image for running cuMotion + nvblox on a Jetson AGX Thor
+# with Intel RealSense D435 depth cameras. Perception + planning only: no
+# franka_ros2 real-hardware control, no gripper, no CRISP, no demo tooling.
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV ROS_DISTRO=jazzy
+
+# --- cuMotion + MoveIt planning + robot-model build deps ---------------------
+# ros-jazzy-isaac-ros-cumotion* are the Isaac ROS 4.5 manipulation binaries.
+# xacro/pinocchio/moveit-kinematics are needed to build fr3_cumotion_config
+# (it generates the FR3 URDF from the franka_description xacro at build time).
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        cmake \
+        libeigen3-dev \
+        python3-filelock \
+        python3-yaml \
+        ros-jazzy-isaac-ros-cumotion \
+        ros-jazzy-isaac-ros-cumotion-moveit \
+        ros-jazzy-isaac-ros-cumotion-robot-description \
+        ros-jazzy-moveit-kinematics \
+        ros-jazzy-pinocchio \
+        ros-jazzy-robot-state-publisher \
+        ros-jazzy-joint-state-publisher \
+        ros-jazzy-xacro \
+        ros-jazzy-rviz2
+
+# --- nvblox binaries ---------------------------------------------------------
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        ros-jazzy-nvblox-msgs \
+        ros-jazzy-nvblox-ros
+
+# --- Intel RealSense stack ---------------------------------------------------
+# Matched librealsense/wrapper pair from the ROS repos (librealsense2 2.58.1 /
+# realsense2-camera 4.58.1; see docs/realsense.md). Runtime wants
+# RMW_IMPLEMENTATION=rmw_cyclonedds_cpp for stable dual-camera 30 Hz streams.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        ros-jazzy-librealsense2 \
+        ros-jazzy-realsense2-camera \
+        ros-jazzy-realsense2-camera-msgs \
+        ros-jazzy-realsense2-description \
+        ros-jazzy-isaac-ros-realsense \
+        ros-jazzy-rmw-cyclonedds-cpp
+
+# --- Small inspection toolbox (optional but handy) ---------------------------
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        ros-jazzy-rqt-image-view \
+        ros-jazzy-tf2-tools
+
+# Thor exposes CUDA compute through render nodes owned by the render group.
+# Isaac ROS creates the dev user at container start; the workspace dockerargs
+# add the render GID (see scripts/render_group.sh). Keep this guarded step for
+# any future base image that already contains the admin user.
+RUN if id admin >/dev/null 2>&1; then usermod -aG render admin; fi

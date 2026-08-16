@@ -1,0 +1,263 @@
+format: xrdf
+format_version: 1.0
+
+# This FR3 configuration is adapted from NVIDIA's Isaac ROS 4.5 Panda XRDF.
+# Joint/link names and dynamic limits are FR3-specific. Collision spheres must
+# be visually checked against the exact mounted robot before physical motion.
+
+modifiers:
+  - add_frame:
+      frame_name: "attached_object"
+      parent_frame_name: "fr3_hand_tcp"
+      joint_name: "attach_joint"
+      joint_type: FIXED
+      fixed_transform:
+        position: [0.0, 0.0, 0.0]
+        orientation: {w: 1.0, xyz: [0.0, 0.0, 0.0]}
+
+default_joint_positions:
+  fr3_joint1: 0.0
+  fr3_joint2: -1.3
+  fr3_joint3: 0.0
+  fr3_joint4: -2.5
+  fr3_joint5: 0.0
+  fr3_joint6: 1.0
+  fr3_joint7: 0.0
+  fr3_finger_joint1: 0.04
+  # fr3_finger_joint2 is a mimic joint; cuMotion derives it from joint1.
+
+cspace:
+  joint_names:
+    - "fr3_joint1"
+    - "fr3_joint2"
+    - "fr3_joint3"
+    - "fr3_joint4"
+    - "fr3_joint5"
+    - "fr3_joint6"
+    - "fr3_joint7"
+  acceleration_limits: [3.75, 1.875, 2.5, 3.125, 3.75, 5.0, 5.0]
+  jerk_limits: [500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0]
+
+tool_frames: ["fr3_hand_tcp", "fr3_hand", "fr3_link8"]
+
+# World-collision padding. cuMotion adds this per link to each sphere radius
+# ("buffered radius") before testing against the world, so it is the margin the
+# planner keeps from every mapped obstacle.
+#
+# 0.020 m = exactly one nvblox voxel (params/nvblox_fr3.yaml voxel_size 0.02).
+# Raised 2026-08-06 from the 0.004 m inherited verbatim from NVIDIA's stock
+# Panda XRDF, which was 5x SMALLER than a voxel and therefore smaller than the
+# map's own ability to place a surface: verify_nvblox_map.py measures |esdf|
+# median 0.020 m / p95 0.020 m on observed surfaces, i.e. one voxel. A buffer
+# below that padded the spheres by less than the map's representation error.
+#
+# This is a floor, not a safety bound. It does NOT cover the map's optimism on
+# faces the camera cannot see head-on: measured |esdf| median 0.054 m / p95
+# 0.122 m on the box's oblique and hidden faces with the single static camera.
+# Raising the buffer to one voxel did NOT reduce penetration of the true
+# obstacle in the section 3c test -- it went -0.0200 m to -0.0400 m, because a
+# bigger buffer only changes which detour the optimiser picks through a map
+# that is wrong. That residual is precondition 2 -- an external viewpoint --
+# and it is still open. See setup_nvblox.md 2026-08-06 and run_nvblox.md.
+collision:
+  geometry: "fr3_collision_spheres"
+  buffer_distance:
+    fr3_link0: 0.02
+    fr3_link1: 0.02
+    fr3_link2: 0.02
+    fr3_link3: 0.02
+    fr3_link4: 0.02
+    fr3_link5: 0.02
+    fr3_link6: 0.02
+    fr3_link7: 0.02
+    fr3_hand: 0.02
+    fr3_leftfinger: 0.02
+    fr3_rightfinger: 0.02
+    attached_object: 0.02
+
+self_collision:
+  geometry: "fr3_collision_spheres"
+  buffer_distance:
+    fr3_link0: 0.1
+    fr3_link1: 0.05
+    fr3_hand: 0.02
+    fr3_leftfinger: 0.01
+    fr3_rightfinger: 0.01
+  ignore:
+    fr3_link0:
+      - "fr3_link1"
+      - "fr3_link2"
+    fr3_link1:
+      - "fr3_link2"
+      - "fr3_link3"
+      - "fr3_link4"
+    fr3_link2:
+      - "fr3_link3"
+      - "fr3_link4"
+    fr3_link3:
+      - "fr3_link4"
+      - "fr3_link6"
+    fr3_link4:
+      - "fr3_link5"
+      - "fr3_link6"
+      - "fr3_link7"
+    fr3_link5:
+      - "fr3_link6"
+      - "fr3_link7"
+    fr3_link6:
+      - "fr3_link7"
+      - "fr3_hand"
+      - "attached_object"
+      - "fr3_leftfinger"
+      - "fr3_rightfinger"
+    fr3_link7:
+      - "fr3_hand"
+      - "attached_object"
+      - "fr3_leftfinger"
+      - "fr3_rightfinger"
+    fr3_hand:
+      - "fr3_leftfinger"
+      - "fr3_rightfinger"
+      - "attached_object"
+    fr3_leftfinger:
+      - "fr3_rightfinger"
+      - "attached_object"
+    fr3_rightfinger:
+      - "attached_object"
+
+geometry:
+  fr3_collision_spheres:
+    spheres:
+      fr3_link0:
+        - center: [0.0, 0.0, 0.085]
+          radius: 0.03
+        - center: [-0.1, 0.0, 0.085]
+          radius: 0.03
+      fr3_link1:
+        - center: [0.0, -0.08, 0.0]
+          radius: 0.055
+        - center: [0.0, -0.03, 0.0]
+          radius: 0.06
+        - center: [0.0, 0.0, -0.12]
+          radius: 0.06
+        - center: [0.0, 0.0, -0.17]
+          radius: 0.06
+      fr3_link2:
+        - center: [0.0, 0.0, 0.03]
+          radius: 0.055
+        - center: [0.0, 0.0, 0.08]
+          radius: 0.055
+        - center: [0.0, -0.12, 0.0]
+          radius: 0.055
+        - center: [0.0, -0.17, 0.0]
+          radius: 0.055
+      fr3_link3:
+        - center: [0.0, 0.0, -0.06]
+          radius: 0.05
+        - center: [0.0, 0.0, -0.1]
+          radius: 0.06
+        - center: [0.08, 0.06, 0.0]
+          radius: 0.052
+        - center: [0.08, 0.02, 0.0]
+          radius: 0.052
+      fr3_link4:
+        - center: [0.0, 0.0, 0.02]
+          radius: 0.052
+        - center: [0.0, 0.0, 0.06]
+          radius: 0.052
+        - center: [-0.08, 0.095, 0.0]
+          radius: 0.055
+        - center: [-0.08, 0.06, 0.0]
+          radius: 0.052
+      fr3_link5:
+        - center: [0.0, 0.03, 0.0]
+          radius: 0.05
+        - center: [0.0, 0.082, 0.0]
+          radius: 0.05
+        - center: [0.0, 0.0, -0.22]
+          radius: 0.05
+        - center: [0.0, 0.052, -0.18]
+          radius: 0.04
+        - center: [0.01, 0.08, -0.14]
+          radius: 0.022
+        - center: [0.01, 0.085, -0.11]
+          radius: 0.022
+        - center: [0.01, 0.09, -0.08]
+          radius: 0.022
+        - center: [0.01, 0.095, -0.05]
+          radius: 0.022
+        - center: [-0.01, 0.08, -0.14]
+          radius: 0.022
+        - center: [-0.01, 0.085, -0.11]
+          radius: 0.022
+        - center: [-0.01, 0.09, -0.08]
+          radius: 0.022
+        - center: [-0.01, 0.095, -0.05]
+          radius: 0.022
+        - center: [0.0, -0.009, 0.0]
+          radius: 0.05
+      fr3_link6:
+        - center: [0.085, 0.035, 0.0]
+          radius: 0.045
+        - center: [0.085, 0.0, 0.0]
+          radius: 0.045
+        - center: [0.085, -0.015, 0.0]
+          radius: 0.045
+      fr3_link7:
+        - center: [0.0, 0.0, 0.07]
+          radius: 0.045
+        - center: [0.02, 0.04, 0.08]
+          radius: 0.024
+        - center: [0.04, 0.02, 0.08]
+          radius: 0.024
+        - center: [0.04, 0.06, 0.085]
+          radius: 0.02
+        - center: [0.06, 0.04, 0.085]
+          radius: 0.02
+      fr3_hand:
+        - center: [0.0, -0.075, 0.01]
+          radius: 0.023
+        - center: [0.0, -0.045, 0.01]
+          radius: 0.023
+        - center: [0.0, -0.015, 0.01]
+          radius: 0.023
+        - center: [0.0, 0.015, 0.01]
+          radius: 0.023
+        - center: [0.0, 0.045, 0.01]
+          radius: 0.023
+        - center: [0.0, 0.075, 0.01]
+          radius: 0.023
+        - center: [0.0, -0.08, 0.03]
+          radius: 0.022
+        - center: [0.0, -0.045, 0.03]
+          radius: 0.022
+        - center: [0.0, -0.015, 0.03]
+          radius: 0.022
+        - center: [0.0, 0.015, 0.03]
+          radius: 0.022
+        - center: [0.0, 0.045, 0.03]
+          radius: 0.022
+        - center: [0.0, 0.08, 0.03]
+          radius: 0.022
+        - center: [0.0, -0.08, 0.045]
+          radius: 0.022
+        - center: [0.0, -0.045, 0.045]
+          radius: 0.022
+        - center: [0.0, -0.015, 0.045]
+          radius: 0.022
+        - center: [0.0, 0.015, 0.045]
+          radius: 0.022
+        - center: [0.0, 0.045, 0.045]
+          radius: 0.022
+        - center: [0.0, 0.08, 0.045]
+          radius: 0.022
+      fr3_leftfinger:
+        - center: [0.0, 0.01, 0.043]
+          radius: 0.011
+        - center: [0.0, 0.02, 0.015]
+          radius: 0.011
+      fr3_rightfinger:
+        - center: [0.0, -0.01, 0.043]
+          radius: 0.011
+        - center: [0.0, -0.01, 0.015]
+          radius: 0.011

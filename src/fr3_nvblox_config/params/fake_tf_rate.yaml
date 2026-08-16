@@ -1,0 +1,69 @@
+# TF-rate override for the FAKE-HARDWARE nvblox bringup only.
+#
+# Why this file exists
+# ====================
+# The WP-C rig looks its camera poses up from TF every frame and stamps each
+# depth image with the TRANSFORM's time, because nvblox re-looks-up
+# base -> <camera>_depth_optical_frame at the image stamp and tf2 does not
+# extrapolate.  A camera can therefore never produce depth frames faster than
+# /tf advances, and two frames carrying an identical transform stamp are
+# useless to nvblox (its per-camera gate is dt > 1/integrate_depth_rate_hz, so
+# the duplicate is silently dropped).
+#
+# The stock fake stack delivers TF at 15 Hz, and it is an aliasing artefact
+# rather than a deliberate setting.  Measured on this machine, 2026-08-03:
+#
+#   /franka/joint_states  (joint_state_broadcaster, controller_manager 1 kHz)  911 Hz
+#   /joint_states         (joint_state_publisher, rate: 30)                     30.00 Hz
+#   /tf                   (robot_state_publisher, publish_frequency: 20.0)      15.00 Hz
+#   /camera_0/depth/image (emulator, 30 Hz timer)                              14.998 Hz
+#
+# robot_state_publisher republishes on a /joint_states callback only once
+# 1/publish_frequency = 50 ms has elapsed.  With /joint_states at 33.3 ms the
+# first callback is too early and the second is not, so exactly every second
+# message survives: 30 Hz in, 15 Hz out.  Both cameras then run at 15.00 Hz
+# with tf_stall_skips climbing by ~31/s, i.e. half the §4 dual-camera contract,
+# and nvblox shows no queue drop and no transform error to point at it.
+#
+# What is set, and why
+# ====================
+#   robot_state_publisher.publish_frequency  200.0  -- any value above the
+#       /joint_states rate removes the throttle entirely; 200 matches what
+#       fr3_nvblox.launch.py already uses for its own stand-alone tf_source:=sweep
+#       robot_state_publisher, so the two rigs cannot drift apart.
+#
+# Measured with this one override in place (2026-08-03, camera:=dual):
+#       /tf                    30.000 Hz, min 0.033 s max 0.034 s std 0.00011 s
+#                              over a 500-sample window -- no jitter
+#       camera_wrist           30.00 Hz, 300-301 frames per 10 s window
+#       camera_hand            30.00 Hz, 300-301 frames per 10 s window
+#       tf_stall_skips         frozen at 12 / 11 (all of them accumulated during
+#                              the 10 s cumotion_start_delay, before the franka
+#                              stack existed at all) -- zero during operation
+#       nvblox ros/depth       61.3 Hz aggregate = 30.65 Hz per camera
+#
+# WHAT IS DELIBERATELY NOT SET, and why it cannot be
+# ==================================================
+# joint_state_publisher.rate stays at franka's 30, which is what caps /tf at
+# 30 Hz.  Raising it here was TRIED and does not work: franka's moveit.launch.py
+# passes rate as an INLINE parameter dict on the Node, and in launch_ros a
+# node's own parameters take precedence over anything SetParametersFromFile
+# contributes, so the file is silently ignored for that key.  Verified at
+# runtime: publish_frequency reads back 200.0, rate reads back 30.
+# `ros2 param set /joint_state_publisher rate 100` does not help either -- the
+# value is read once when the node builds its timer.  Overriding it would mean
+# editing fr3_cumotion_config or franka_fr3_moveit_config, which is out of
+# bounds; and it is not needed, because /tf at exactly 30 Hz measures clean.
+#
+# Scope
+# =====
+# fr3_cumotion_nvblox_fake.launch.py applies this file with SetParametersFromFile
+# inside a GroupAction that contains ONLY the franka/MoveIt include, and the file
+# is keyed by node name, so a node that is not named here ignores it completely.
+# fr3_cumotion_config is not modified: the commissioned real-robot path in
+# run_cuMotion.md Phase 4 never loads this file and keeps the stock 20 Hz / 30 Hz
+# behaviour.  Pass fake_tf_rate:=false to opt out and reproduce the stock rates.
+
+/robot_state_publisher:
+  ros__parameters:
+    publish_frequency: 200.0

@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd"
+  schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>fr3_nvblox_config</name>
+  <version>0.1.0</version>
+  <description>
+    nvblox bringup for the Franka Research 3 workspace: a synthetic depth-camera
+    emulator, a serial-pinned bringup of the physical Intel RealSense D435s
+    (camera:=realsense), a depth-only static-TSDF / 3D-ESDF nvblox configuration
+    mapping in the FR3 "base" frame, and benchmark and map-verification tools.
+    Contains no robot hardware interface and cannot command the robot.
+  </description>
+  <maintainer email="basuhela1999@gmail.com">basu</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>geometry_msgs</exec_depend>
+  <!-- camera:=dual tf_source:=sweep reads the generated FR3 URDF from
+       fr3_cumotion_config and drives robot_state_publisher with it. Nothing
+       here builds against that package and nothing in it is modified. -->
+  <exec_depend>fr3_cumotion_config</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>nvblox_msgs</exec_depend>
+  <exec_depend>nvblox_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <!-- camera:=realsense starts realsense2_camera_node directly (rather than
+       including rs_launch.py) so the Fast DDS large-image profile can be put
+       on the driver process, which is the writer whose shared-memory segment
+       the 814 KB depth frames must fit through. apt package
+       ros-jazzy-realsense2-camera 4.58.1; the driver is NOT built here. -->
+  <exec_depend>realsense2_camera</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

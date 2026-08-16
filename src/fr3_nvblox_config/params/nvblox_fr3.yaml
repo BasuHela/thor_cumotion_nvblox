@@ -1,0 +1,161 @@
+# nvblox_ros 4.5.0 configuration for FR3 workspace collision mapping.
+#
+# Every key below was taken from `ros2 param list` / `ros2 param dump` on a live
+# 4.5.0 `nvblox_node` (deb `ros-jazzy-nvblox-ros 4.5.0-0noble.20260706180112817`)
+# -- NOT from upstream documentation of another release.  Enum spellings are the
+# ones accepted by nvblox_ros/src/lib/mapper_initialization.cpp; anything else is
+# silently replaced by the default with only a WARN.
+#
+# Profile: depth only, static TSDF, 3D ESDF, no mesh, no colour, no lidar,
+# no people/dynamic detection.  cuMotion consumes the map through the
+# `/nvblox_node/get_esdf_and_gradient` service, which REQUIRES `esdf_mode: 3d`
+# (the node calls exit(1) if the service is used in 2d mode).
+#
+# Chosen from the WP-A tuning matrix; see log/2026-08-02_nvblox_bench_matrix.log.
+
+/nvblox_node:
+  ros__parameters:
+    # ---- device / mapping mode -----------------------------------------
+    cuda_stream_type: 1                 # 1 = blocking async stream
+    voxel_size: 0.02                    # m -- WP-A tuning matrix winner
+    mapping_type: "static_tsdf"
+    esdf_mode: "3d"                     # required by the cuMotion ESDF service
+    num_cameras: 1
+
+    # ---- inputs ---------------------------------------------------------
+    use_depth: true
+    use_color: false                    # no colour integration for collisions
+    use_lidar: false
+    use_segmentation: false
+    # Subscriptions are camera_0/depth/image + camera_0/depth/camera_info,
+    # synchronised with an ExactTime policy: both stamps must be identical.
+    input_qos: "SENSOR_DATA"            # best-effort, as a real depth camera
+    maximum_input_queue_length: 10
+
+    # ---- frames ---------------------------------------------------------
+    # nvblox maps in `global_frame`; the ESDF service rejects any request whose
+    # frame_id differs from it, so this must stay the FR3 planning frame.
+    use_tf_transforms: true
+    use_topic_transforms: false
+    global_frame: "base"
+    pose_frame: "base"
+    map_clearing_frame_id: "base"
+    map_clearing_radius_m: -1.0         # < 0 -> never clear (bounded workspace)
+    esdf_slice_bounds_visualization_attachment_frame_id: "base"
+    workspace_height_bounds_visualization_attachment_frame_id: "base"
+    ground_plane_visualization_attachment_frame_id: "base"
+
+    # ---- processing rates (§4 of setup_nvblox.md) -----------------------
+    # The node ticks every tick_period_ms and runs each stage at most at its
+    # rate; <= 0 disables the stage entirely.
+    tick_period_ms: 10
+    integrate_depth_rate_hz: 60.0       # > input rate -> integrate every frame
+    integrate_color_rate_hz: 0.0
+    integrate_lidar_rate_hz: 0.0
+    update_esdf_rate_hz: 10.0
+    update_mesh_rate_hz: 0.0            # mesh OFF (debug only, costs GPU time)
+    publish_layer_rate_hz: 0.0
+    publish_debug_vis_rate_hz: 0.0
+    decay_tsdf_rate_hz: 0.0             # camera is static; nothing to decay
+    decay_dynamic_occupancy_rate_hz: 0.0
+    clear_map_outside_radius_rate_hz: 0.0
+
+    # ---- ESDF output ----------------------------------------------------
+    publish_esdf_distance_slice: false  # 2d-only feature, unused in 3d mode
+    output_pessimistic_distance_map: false
+    # Value written into the response grid for voxels nvblox has never observed.
+    #
+    # WP-B resolved what this actually means downstream, and it is the OPPOSITE
+    # of what the WP-A comment here assumed.  cuMotion 4.5
+    # (WorldManagerImpl::ProcessEsdfResponse) rewrites every value <= -999.9f to
+    # +1000.0f -- "free" -- unconditionally, with no parameter to disable it and
+    # with NVIDIA's own comment "This can be dangerous if the robot is operating
+    # in a tight workspace".  So -1000.0 does NOT refuse unobserved space; it is
+    # the PERMISSIVE policy, and on this single-static-camera scene it silently
+    # asserts that 64.68% of the volume cuMotion asks for is empty.
+    #
+    # It is kept as the default here on purpose: this file also drives
+    # fr3_nvblox.launch.py stand-alone for mapping and inspection, and the
+    # sentinel is the only way any consumer -- scripts/verify_nvblox_map.py, the
+    # WP-B probes, RViz -- can tell "never seen" from "seen and empty".  The MAP
+    # stays truthful.
+    #
+    # The safety policy is applied by the ESDF-CONSUMING launch instead:
+    #   launch/fr3_cumotion_nvblox_fake.launch.py  unobserved_space:=obstacle
+    # (the default there) overrides this to -0.05, which cuMotion passes through
+    # untouched, so unseen space reads as 5 cm inside solid and the planner
+    # refuses to route through it.  Measured feasible: 10/10 plans, every
+    # collision sphere >= 0.070 m clear.  Full analysis and the numbers:
+    #   log/2026-08-03_nvblox_wpb_unobserved_policy.log
+    #
+    # Any replacement value must stay strictly greater than -999.9 or cuMotion
+    # will rewrite it to +1000.0.  Values 0.5 / 1.0 / 2.0 / 100.0 were all
+    # measured to give bit-identical plans to the sentinel.
+    esdf_and_gradients_unobserved_value: -1000.0
+
+    # ---- console instrumentation ---------------------------------------
+    # Rate keys of interest: `ros/depth` (frames actually integrated),
+    # `ros/depth_image_callback` (frames received), `ros/update_esdf`.
+    # Timer keys: `ros/depth/integrate`, `ros/esdf/integrate`.
+    print_rates_to_console: true
+    print_timings_to_console: true
+    print_delays_to_console: true
+    print_queue_drops_to_console: true
+    print_statistics_on_console_period_ms: 10000
+
+    static_mapper:
+      # ---- depth integration -------------------------------------------
+      do_depth_preprocessing: false
+      projective_integrator_max_integration_distance_m: 2.5
+      projective_integrator_truncation_distance_vox: 4.0
+      projective_integrator_max_weight: 5.0
+      # "inverse_square", NOT the nvblox default
+      # "inverse_square_tsdf_distance_penalty": the penalty multiplies the
+      # weight of any measurement further than the truncation band from the
+      # voxel by 0.1, which makes carving away a *removed* obstacle roughly ten
+      # times slower (measured ~2.5 s vs ~0.2 s at 30 Hz).  For arm-scale
+      # collision avoidance, promptly forgetting a removed obstacle matters more
+      # than the floor-hole suppression the penalty was designed for.
+      projective_integrator_weighting_mode: "inverse_square"
+      projective_tsdf_integrator_invalid_depth_decay_factor: -1.0
+      raycast_subsampling_factor: 4
+
+      # ---- workspace bounds: the FR3 reach envelope, in `base` ----------
+      # Bounds the TSDF/ESDF to the volume a planner can actually reach, which
+      # caps memory and integration cost independently of what the camera sees.
+      workspace_bounds_type: "bounding_box"
+      workspace_bounds_min_corner_x_m: -1.0
+      workspace_bounds_max_corner_x_m: 1.5
+      workspace_bounds_min_corner_y_m: -1.2
+      workspace_bounds_max_corner_y_m: 1.2
+      workspace_bounds_min_height_m: -0.2
+      workspace_bounds_max_height_m: 1.2
+
+      # ---- ESDF ---------------------------------------------------------
+      esdf_integrator_min_weight: 0.1
+      # 2.0, not the nvblox_node built-in default of 1.0.  A voxel becomes an
+      # ESDF "site" when its TSDF value is within this many voxels of zero, and
+      # the projective TSDF measures distance ALONG THE CAMERA RAY.  On a
+      # surface seen obliquely (the table top and the box top, at ~40 deg here)
+      # one voxel of vertical offset is >1 voxel of ray-distance, so with 1.0 no
+      # voxel of those faces qualified: measured, only 18.9% of visible
+      # table-top samples read |esdf| <= 3 voxels, median 0.128 m -- the
+      # horizontal faces were effectively missing from the collision map while
+      # the head-on faces were perfect.  With 2.0 it is 100%, median 0.020 m.
+      # This is also the value NVIDIA ships in nvblox_base.yaml.  Erring high
+      # only makes obstacles marginally thicker, which is the safe direction.
+      esdf_integrator_max_site_distance_vox: 2.0
+      esdf_integrator_max_distance_m: 1.0  # planner only needs local clearance
+      # Stays "ignore".  WP-B checked whether "free"/"occupied" could express the
+      # unobserved-space policy instead: they cannot.  nvblox only applies a
+      # non-ignore policy to blocks outside current TSDF coverage when the
+      # REQUEST sets use_aabb (nvblox_node.cpp, getEsdfAndGradientService), and
+      # the compiled cuMotion 4.5 client never sets it -- CreateEsdfRequest
+      # leaves use_aabb at false so nvblox returns getAABBOfAllocatedBlocks().
+      # Changing it would also invalidate WP-A's verified map-correctness gate.
+      unobserved_esdf_policy: "ignore"
+      add_negative_truncation_band_sites: false
+
+      # ---- mesh (off, kept for `visual_debug:=true` inspection) ---------
+      mesh_integrator_min_weight: 0.1
+      mesh_integrator_weld_vertices: true

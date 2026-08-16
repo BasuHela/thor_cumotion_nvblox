@@ -1,0 +1,2 @@
+CONFIG_DOCKER_SEARCH_DIRS=(../docker /etc/isaac-ros-cli/docker)
+BASE_DOCKER_REGISTRY_NAMES=(nvcr.io/nvidia/isaac/ros)

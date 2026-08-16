@@ -1,0 +1,332 @@
+diff --git a/isaac_ros_cumotion/include/isaac_ros_cumotion/impl/trajectory_optimizer_impl.hpp b/isaac_ros_cumotion/include/isaac_ros_cumotion/impl/trajectory_optimizer_impl.hpp
+index 693be4b..3955b7f 100644
+--- a/isaac_ros_cumotion/include/isaac_ros_cumotion/impl/trajectory_optimizer_impl.hpp
++++ b/isaac_ros_cumotion/include/isaac_ros_cumotion/impl/trajectory_optimizer_impl.hpp
+@@ -115,6 +115,35 @@ public:
+     std::vector<Eigen::VectorXd> & velocities,
+     std::vector<Eigen::VectorXd> & accelerations);
+ 
++  //! Maximum per-joint deviation (radians) between the optimizer's terminal sample and the
++  //! requested c-space target that EnforceExactCSpaceEndpoint will silently correct. A larger
++  //! deviation is treated as a planning failure and rejected rather than snapped, so a gross
++  //! convergence error is never masked by the correction.
++  static constexpr double kMaxCSpaceEndpointCorrectionRad = 0.05;
++
++  /**
++   * Overwrites the final sampled waypoint so that a c-space (joint-space) trajectory terminates
++   * exactly at cspace_terminal_target, and zeroes the terminal velocity and acceleration.
++   *
++   * The cuMotion trajectory optimizer only converges a joint-space goal to its own internal
++   * tolerance and reports SUCCESS at that tolerance, so the exported endpoint can miss the
++   * requested goal by a few milliradians. Downstream time parameterization
++   * (MoveIt AddTimeOptimalParameterization) re-times from the waypoint positions, so snapping the
++   * final waypoint to the exact target yields a trajectory that both stops and ends at the goal.
++   *
++   * Returns false and leaves all vectors unmodified when the trajectory is empty, when the
++   * trajectory/velocity/acceleration sizes disagree, when the target dimension does not match, or
++   * when the optimizer endpoint deviates from the target by more than max_correction on any joint
++   * (a gross mismatch that must surface as a planning failure rather than be snapped).
++   */
++  static bool EnforceExactCSpaceEndpoint(
++    const Eigen::VectorXd & cspace_terminal_target,
++    double max_correction,
++    std::vector<Eigen::VectorXd> & trajectory,
++    std::vector<Eigen::VectorXd> & velocities,
++    std::vector<Eigen::VectorXd> & accelerations,
++    const rclcpp::Logger & logger);
++
+ private:
+   /**
+    * Initializes the trajectory optimizer by creating the cuMotion optimizer with the configured
+diff --git a/isaac_ros_cumotion/src/cumotion_planner.cpp b/isaac_ros_cumotion/src/cumotion_planner.cpp
+index c1e4ea9..c3e9633 100644
+--- a/isaac_ros_cumotion/src/cumotion_planner.cpp
++++ b/isaac_ros_cumotion/src/cumotion_planner.cpp
+@@ -765,6 +765,13 @@ void CumotionPlanner::ExecuteMoveGroupGoal(
+     success = trajectory_optimizer_->PlanToCSpaceTarget(
+       start_cspace_position, cspace_target, time_dilation, trajectory, velocities,
+       accelerations, dt);
++    if (success) {
++      // cuMotion only converges the joint goal to its internal tolerance and reports SUCCESS
++      // there, so force the sampled trajectory to terminate exactly at the requested goal.
++      success = TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++        goal_cspace_position, TrajectoryOptimizerImpl::kMaxCSpaceEndpointCorrectionRad,
++        trajectory, velocities, accelerations, this->get_logger());
++    }
+   }
+ 
+   if (success) {
+@@ -1472,6 +1479,14 @@ void CumotionPlanner::ExecuteCSpacePlanning(
+     start_state, cspace_target, time_dilation,
+     trajectory, velocities, accelerations, dt);
+ 
++  if (success) {
++    // cuMotion only converges the joint goal to its internal tolerance and reports SUCCESS
++    // there, so force the sampled trajectory to terminate exactly at the requested goal.
++    success = TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++      goal_state, TrajectoryOptimizerImpl::kMaxCSpaceEndpointCorrectionRad,
++      trajectory, velocities, accelerations, this->get_logger());
++  }
++
+   if (success) {
+     result->success = true;
+     result->error_code.val = moveit_msgs::msg::MoveItErrorCodes::SUCCESS;
+diff --git a/isaac_ros_cumotion/src/impl/trajectory_optimizer_impl.cpp b/isaac_ros_cumotion/src/impl/trajectory_optimizer_impl.cpp
+index d4b873b..8ce39c4 100644
+--- a/isaac_ros_cumotion/src/impl/trajectory_optimizer_impl.cpp
++++ b/isaac_ros_cumotion/src/impl/trajectory_optimizer_impl.cpp
+@@ -241,14 +241,20 @@ void TrajectoryOptimizerImpl::ExtractTrajectoryPoints(
+   double duration = domain.span();
+   double dt = interpolation_dt_;
+ 
+-  int num_points = static_cast<int>(duration / dt) + 1;
++  // Use ceil so a non-integral final interval gets its own sample. The old
++  // floor-based count stopped at floor(duration / dt) * dt and silently
++  // omitted the optimizer's exact endpoint whenever duration was not a
++  // multiple of interpolation_dt_.
++  int num_points = static_cast<int>(std::ceil(duration / dt)) + 1;
+   trajectory.resize(num_points);
+   velocities.resize(num_points);
+   accelerations.resize(num_points);
+ 
+   for (int i = 0; i < num_points; ++i) {
+-    double t = domain.lower + (i * dt);
+-    t = std::min(t, domain.upper);
++    // Evaluate the last sample at domain.upper explicitly. Besides avoiding
++    // floating-point accumulation, this preserves the optimizer's exact goal
++    // position and stopped endpoint derivatives.
++    double t = (i == num_points - 1) ? domain.upper : domain.lower + (i * dt);
+ 
+     trajectory[i].resize(traj->numCSpaceCoords());
+     velocities[i].resize(traj->numCSpaceCoords());
+@@ -262,6 +268,64 @@ void TrajectoryOptimizerImpl::ExtractTrajectoryPoints(
+     num_points, dt);
+ }
+ 
++bool TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++  const Eigen::VectorXd & cspace_terminal_target,
++  const double max_correction,
++  std::vector<Eigen::VectorXd> & trajectory,
++  std::vector<Eigen::VectorXd> & velocities,
++  std::vector<Eigen::VectorXd> & accelerations,
++  const rclcpp::Logger & logger)
++{
++  if (trajectory.empty()) {
++    RCLCPP_ERROR(logger, "Cannot enforce exact c-space endpoint: trajectory is empty");
++    return false;
++  }
++  if (velocities.size() != trajectory.size() || accelerations.size() != trajectory.size()) {
++    RCLCPP_ERROR(
++      logger,
++      "Cannot enforce exact c-space endpoint: trajectory/velocity/acceleration sizes disagree "
++      "(%zu / %zu / %zu)",
++      trajectory.size(), velocities.size(), accelerations.size());
++    return false;
++  }
++  if (cspace_terminal_target.size() != trajectory.back().size()) {
++    RCLCPP_ERROR(
++      logger,
++      "Cannot enforce exact c-space endpoint: target has %ld joints but trajectory has %ld",
++      static_cast<long>(cspace_terminal_target.size()),
++      static_cast<long>(trajectory.back().size()));
++    return false;
++  }
++
++  // The optimizer stops within its own convergence tolerance of the goal; reject (rather than
++  // snap) anything larger than max_correction so a real planning failure is never masked.
++  const double terminal_error =
++    (trajectory.back() - cspace_terminal_target).cwiseAbs().maxCoeff();
++  if (terminal_error > max_correction) {
++    RCLCPP_ERROR(
++      logger,
++      "Optimized c-space endpoint deviates from the requested target by %.6f rad "
++      "(limit %.6f rad); rejecting plan rather than snapping to avoid masking a planning failure",
++      terminal_error, max_correction);
++    return false;
++  }
++  if (terminal_error > 0.0) {
++    RCLCPP_INFO(
++      logger,
++      "Snapping optimized c-space endpoint to the exact target (max correction %.3e rad, "
++      "limit %.3e rad)",
++      terminal_error, max_correction);
++  }
++
++  // Snap position to the exact goal and stop at the endpoint. For MoveGroup requests the response
++  // adapter (AddTimeOptimalParameterization) re-times from these positions; for direct action
++  // consumers the zeroed terminal derivatives guarantee a stopped endpoint.
++  trajectory.back() = cspace_terminal_target;
++  velocities.back().setZero();
++  accelerations.back().setZero();
++  return true;
++}
++
+ void TrajectoryOptimizerImpl::ApplyTimeDilationToTrajectory(
+   const double time_dilation_factor,
+   double & dt,
+diff --git a/isaac_ros_cumotion/test/test_trajectory_optimizer_impl.cpp b/isaac_ros_cumotion/test/test_trajectory_optimizer_impl.cpp
+index 09a77b7..3d7736a 100644
+--- a/isaac_ros_cumotion/test/test_trajectory_optimizer_impl.cpp
++++ b/isaac_ros_cumotion/test/test_trajectory_optimizer_impl.cpp
+@@ -25,6 +25,7 @@
+ #include <gtest/gtest.h>
+ 
+ #include <Eigen/Core>
++#include <cmath>
+ #include <filesystem>
+ #include <fstream>
+ #include <memory>
+@@ -368,6 +369,153 @@ TEST_F(TrajectoryOptimizerImplTest, ExtractTrajectoryPoints)
+   EXPECT_GT(trajectory.size(), 0);
+   EXPECT_EQ(trajectory.size(), velocities.size());
+   EXPECT_EQ(trajectory.size(), accelerations.size());
++
++  // A duration that is not an exact multiple of interpolation_dt must still
++  // include the trajectory's true endpoint rather than stopping one partial
++  // interval early.
++  const auto domain = traj->domain();
++  const auto expected_points =
++    static_cast<size_t>(std::ceil(domain.span() / cfg.interpolation_dt)) + 1U;
++  EXPECT_EQ(trajectory.size(), expected_points);
++
++  Eigen::VectorXd endpoint_position(traj->numCSpaceCoords());
++  Eigen::VectorXd endpoint_velocity(traj->numCSpaceCoords());
++  Eigen::VectorXd endpoint_acceleration(traj->numCSpaceCoords());
++  traj->eval(
++    domain.upper,
++    &endpoint_position,
++    &endpoint_velocity,
++    &endpoint_acceleration);
++  EXPECT_TRUE(trajectory.back().isApprox(endpoint_position, 1e-12));
++  EXPECT_TRUE(velocities.back().isApprox(endpoint_velocity, 1e-12));
++  EXPECT_TRUE(accelerations.back().isApprox(endpoint_acceleration, 1e-12));
++}
++
++// Tests that a terminal sample within the correction bound is snapped exactly to the target and
++// becomes a stopped endpoint, while earlier samples are left untouched.
++TEST_F(TrajectoryOptimizerImplTest, EnforceExactCSpaceEndpointSnapsWithinBound)
++{
++  const int num_joints = 3;
++  Eigen::VectorXd target(num_joints);
++  target << 0.10, -0.20, 0.30;
++
++  Eigen::VectorXd p0 = Eigen::VectorXd::Zero(num_joints);
++  Eigen::VectorXd p1(num_joints);
++  p1 << 0.0968, -0.1985, 0.2970;  // misses target by up to ~0.0032 rad, within the 0.05 bound.
++
++  Eigen::VectorXd v_last(num_joints);
++  v_last << 0.01, -0.02, 0.03;
++  Eigen::VectorXd a_last(num_joints);
++  a_last << 0.001, -0.002, 0.003;
++
++  std::vector<Eigen::VectorXd> trajectory{p0, p1};
++  std::vector<Eigen::VectorXd> velocities{Eigen::VectorXd::Zero(num_joints), v_last};
++  std::vector<Eigen::VectorXd> accelerations{Eigen::VectorXd::Zero(num_joints), a_last};
++
++  const bool ok = TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++    target, TrajectoryOptimizerImpl::kMaxCSpaceEndpointCorrectionRad,
++    trajectory, velocities, accelerations, test_logger_);
++
++  EXPECT_TRUE(ok);
++  EXPECT_EQ(trajectory.size(), 2U);
++  // Final waypoint is now exactly the target with zero terminal velocity/acceleration.
++  EXPECT_DOUBLE_EQ((trajectory.back() - target).cwiseAbs().maxCoeff(), 0.0);
++  EXPECT_DOUBLE_EQ(velocities.back().cwiseAbs().maxCoeff(), 0.0);
++  EXPECT_DOUBLE_EQ(accelerations.back().cwiseAbs().maxCoeff(), 0.0);
++  // The non-terminal sample is unchanged.
++  EXPECT_DOUBLE_EQ((trajectory.front() - p0).cwiseAbs().maxCoeff(), 0.0);
++}
++
++// Tests that a terminal sample deviating by more than the bound is rejected and leaves the
++// trajectory unmodified, so a gross planning failure is surfaced rather than snapped away.
++TEST_F(TrajectoryOptimizerImplTest, EnforceExactCSpaceEndpointRejectsGrossMismatch)
++{
++  const int num_joints = 3;
++  Eigen::VectorXd target(num_joints);
++  target << 0.10, -0.20, 0.30;
++
++  Eigen::VectorXd p1(num_joints);
++  p1 << 0.30, -0.20, 0.30;  // joint 0 off by 0.20 rad, exceeding the 0.05 bound.
++
++  Eigen::VectorXd v_last(num_joints);
++  v_last << 0.05, 0.0, 0.0;
++
++  std::vector<Eigen::VectorXd> trajectory{Eigen::VectorXd::Zero(num_joints), p1};
++  std::vector<Eigen::VectorXd> velocities{Eigen::VectorXd::Zero(num_joints), v_last};
++  std::vector<Eigen::VectorXd> accelerations{
++    Eigen::VectorXd::Zero(num_joints), Eigen::VectorXd::Zero(num_joints)};
++
++  const bool ok = TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++    target, TrajectoryOptimizerImpl::kMaxCSpaceEndpointCorrectionRad,
++    trajectory, velocities, accelerations, test_logger_);
++
++  EXPECT_FALSE(ok);
++  // Nothing was modified.
++  EXPECT_DOUBLE_EQ((trajectory.back() - p1).cwiseAbs().maxCoeff(), 0.0);
++  EXPECT_DOUBLE_EQ((velocities.back() - v_last).cwiseAbs().maxCoeff(), 0.0);
++}
++
++// Tests that mismatched target dimensions and empty trajectories are rejected.
++TEST_F(TrajectoryOptimizerImplTest, EnforceExactCSpaceEndpointRejectsInvalidInputs)
++{
++  std::vector<Eigen::VectorXd> trajectory{Eigen::VectorXd::Zero(3), Eigen::VectorXd::Zero(3)};
++  std::vector<Eigen::VectorXd> velocities{Eigen::VectorXd::Zero(3), Eigen::VectorXd::Zero(3)};
++  std::vector<Eigen::VectorXd> accelerations{Eigen::VectorXd::Zero(3), Eigen::VectorXd::Zero(3)};
++
++  // Dimension mismatch between the target and the trajectory joints.
++  Eigen::VectorXd wrong_dim_target = Eigen::VectorXd::Zero(2);
++  EXPECT_FALSE(
++    TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++      wrong_dim_target, TrajectoryOptimizerImpl::kMaxCSpaceEndpointCorrectionRad,
++      trajectory, velocities, accelerations, test_logger_));
++
++  // Empty trajectory.
++  Eigen::VectorXd target = Eigen::VectorXd::Zero(3);
++  std::vector<Eigen::VectorXd> empty;
++  EXPECT_FALSE(
++    TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++      target, TrajectoryOptimizerImpl::kMaxCSpaceEndpointCorrectionRad,
++      empty, empty, empty, test_logger_));
++}
++
++// Integration: a real plan followed by endpoint enforcement terminates exactly at the goal.
++// A generous correction bound is used so the assertion does not depend on the backend's
++// convergence magnitude; the bound behavior itself is covered by the synthetic tests above.
++TEST_F(TrajectoryOptimizerImplTest, PlanToCSpaceTargetThenEnforceReachesExactGoal)
++{
++  auto cfg = CreateDefaultConfig();
++  TrajectoryOptimizerImpl optimizer(
++    std::move(cfg.trajopt_config),
++    cfg.interpolation_dt,
++    test_logger_);
++
++  Eigen::VectorXd start_state = robot_description_->defaultCSpaceConfiguration();
++  Eigen::VectorXd goal_config = start_state;
++  if (goal_config.size() > 0) {
++    goal_config[0] += 0.2;
++  }
++  if (goal_config.size() > 1) {
++    goal_config[1] -= 0.2;
++  }
++
++  std::vector<Eigen::VectorXd> trajectory;
++  std::vector<Eigen::VectorXd> velocities;
++  std::vector<Eigen::VectorXd> accelerations;
++  double dt = 0.0;
++
++  cumotion_lib::TrajectoryOptimizer::CSpaceTarget cspace_target(goal_config);
++  ASSERT_TRUE(
++    optimizer.PlanToCSpaceTarget(
++      start_state, cspace_target, 1.0, trajectory, velocities, accelerations, dt));
++  ASSERT_FALSE(trajectory.empty());
++
++  const bool enforced = TrajectoryOptimizerImpl::EnforceExactCSpaceEndpoint(
++    goal_config, 1.0, trajectory, velocities, accelerations, test_logger_);
++  ASSERT_TRUE(enforced);
++
++  EXPECT_DOUBLE_EQ((trajectory.back() - goal_config).cwiseAbs().maxCoeff(), 0.0);
++  EXPECT_DOUBLE_EQ(velocities.back().cwiseAbs().maxCoeff(), 0.0);
++  EXPECT_DOUBLE_EQ(accelerations.back().cwiseAbs().maxCoeff(), 0.0);
+ }
+ 
+ }  // namespace cumotion

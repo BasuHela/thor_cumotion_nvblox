@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Fast DDS transport profile for 640x480 depth images (WP-A, 2026-08-02).
+
+  Why this file exists
+  ====================
+  rmw_fastrtps_cpp carries same-host samples over its shared-memory transport.
+  The Fast DDS defaults are segment_size = 512 KiB and maxMessageSize = 512 KiB.
+  One 640x480 32FC1 depth frame is 1 228 800 bytes, and even a 16UC1 (D435-native)
+  frame is 614 400 bytes, so every frame has to be fragmented and the writer's
+  512 KiB segment cannot hold a whole sample.  Measured on this Jetson Thor with
+  the depth emulator publishing a verified 30.00 Hz:
+
+      default profile     nvblox ros/depth_image_callback = 12 - 20 Hz (erratic)
+      this profile        nvblox ros/depth_image_callback = 30.3 Hz
+
+  The loss is NOT visible as a UDP RcvbufErrors increase (/proc/net/snmp was flat
+  across a run) and NOT as an nvblox input-queue drop; the samples never reach
+  the reader at all, so only the shared-memory sizing explains it.
+
+  Scope
+  =====
+  fr3_nvblox.launch.py sets FASTRTPS_DEFAULT_PROFILES_FILE to this file for the
+  processes it starts and nothing else, so the commissioned cuMotion / CRISP /
+  franka_ros2 stacks keep the stock DDS configuration.  Pass dds_profile:='' to
+  opt out.
+
+  The alternative fix, raising net.core.rmem_max (currently 212992 bytes), is
+  a host-wide kernel change on a machine that drives a real FR3 and is therefore
+  deliberately NOT applied here.
+-->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>fr3_nvblox_shm</transport_id>
+        <type>SHM</type>
+        <!-- 32 MiB: ~26 in-flight 1.23 MB frames, comfortably above the QoS
+             history depth of the depth topic.  tmpfs pages are really committed
+             (a running participant shows a ~35 MB /dev/shm file), and a
+             SIGKILLed participant leaks its segment, so this is deliberately
+             the smallest size that still measures identically to a much larger
+             one:  32 MiB -> 30.00 Hz, 0.607 ms mean integrate
+                  128 MiB -> 30.00 Hz, 0.584 ms mean integrate
+             Cleaning up leaked segments (safe only when no ROS process is
+             running): remove /dev/shm/fastrtps_* not referenced by any
+             /proc/<pid>/maps. -->
+        <segment_size>33554432</segment_size>
+        <!-- 4 MiB: a whole depth frame travels as one unfragmented message. -->
+        <maxMessageSize>4194304</maxMessageSize>
+      </transport_descriptor>
+      <transport_descriptor>
+        <transport_id>fr3_nvblox_udp</transport_id>
+        <type>UDPv4</type>
+      </transport_descriptor>
+    </transport_descriptors>
+
+    <participant profile_name="fr3_nvblox_participant" is_default_profile="true">
+      <rtps>
+        <useBuiltinTransports>false</useBuiltinTransports>
+        <userTransports>
+          <transport_id>fr3_nvblox_shm</transport_id>
+          <transport_id>fr3_nvblox_udp</transport_id>
+        </userTransports>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>

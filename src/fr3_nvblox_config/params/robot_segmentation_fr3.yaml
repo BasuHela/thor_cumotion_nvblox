@@ -1,0 +1,53 @@
+# robot_segmentation_fr3.yaml — cuMotion robot segmenter REFERENCE values for the
+# FR3 GROUND-camera path.
+#
+# The segmenter is WIRED into fr3_nvblox.launch.py (robot_segmentation:=true), which
+# sets the RobotSegmenter plugin's OWN param names INLINE (additional_buffer_distance,
+# etc.) mirroring the values here -- so this file documents/records the configuration;
+# the launch is the source of truth and does not read this file directly. The launch
+# creates its own `robot_segmenter_container`. Real-arm mask/latency validation is
+# still pending (run_ycb_avoidance_demo.md §3).
+#
+# Purpose: remove the FR3 body from the ground D435 depth BEFORE nvblox integrates
+# it, so the moving arm does not self-map (~715-voxel / 0.49 m base blob otherwise).
+# Chain:  /camera_0/depth/image  ->  RobotSegmenter  ->  world_depth  ->  nvblox
+# nvblox must be remapped to integrate `world_depth` (see runbook §3), NOT the raw
+# depth. Consumed by isaac_ros_cumotion_robot_segmenter/launch/robot_segmenter.launch.py.
+/**:
+  ros__parameters:
+    # URDF/XRDF — the SAME robot model cuMotion plans with (fr3_cumotion_config).
+    # The composed launch resolves these from the package share and overrides them;
+    # the absolute install-overlay paths are given here as the default/fallback.
+    urdf_path: "/workspaces/isaac_ros-dev/install-fr3/share/fr3_cumotion_config/urdf/fr3_hand.urdf"
+    xrdf_path: "/workspaces/isaac_ros-dev/install-fr3/share/fr3_cumotion_config/xrdf/fr3_hand.xrdf"
+
+    input_qos: 'DEFAULT'
+    output_qos: 'DEFAULT'
+
+    # Ground D435 depth (nvblox slot 0). Matches fr3_nvblox.launch.py's realsense
+    # ground remap: <camera>/depth/image_rect_raw -> /camera_0/depth/image.
+    depth_image_topics: [/camera_0/depth/image]
+    depth_camera_infos: [/camera_0/depth/camera_info]
+
+    # Outputs: the FR3-masked depth nvblox will integrate, and the mask for QA.
+    robot_mask_publish_topics: [/cumotion/camera_0/robot_mask]
+    world_depth_publish_topics: [/cumotion/camera_0/world_depth]
+
+    joint_states_topic: /joint_states        # broadcast by joint_state_broadcaster
+    robot_base_frame: base                    # base == fr3_link0 on this rig
+
+    # Buffer distance grown around the robot surface before masking. 0.05 is the
+    # package default; 0.08 here to also swallow the wrist bracket + cable so they
+    # do not survive as phantom obstacles. Tune during validation (§3).
+    distance_threshold: 0.08
+
+    num_cameras: 1
+    container_name: nvblox_container          # [CONFIRM] the nvblox composable container name
+    reload_robot_description_topic: /cumotion/reload_robot_description
+    robot_description_service_name: /cumotion/get_robot_description
+
+    enable_performance_logging: False
+    enable_cuda_mps: False
+    cuda_mps_pipe_directory: '/tmp/mps_pipe_dir'
+    cuda_mps_client_priority: 1
+    cuda_mps_active_thread_percentage: 100

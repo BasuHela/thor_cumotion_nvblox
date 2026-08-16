@@ -1,0 +1,14 @@
+# Extra `docker run` args merged in by the Isaac ROS CLI when it starts the dev
+# container. Kept minimal for the perception + planning use case.
+#
+# GPU: Thor exposes CUDA through render nodes owned by GID 993 (the `render`
+# group). Add it so nvblox/cuMotion can reach the device inside the container.
+# Check yours with:  getent group render   (edit the GID below to match).
+--group-add 993
+--volume ${ISAAC_ROS_DEV_DIR}/scripts/render_group.sh:/usr/local/bin/scripts/entrypoint_additions/99-render-group.sh:ro
+
+# OPTIONAL — real-time scheduling. Only needed if you later add a real-hardware
+# control stack (not part of this repo). Uncomment to grant it:
+# --ulimit rtprio=99
+# --ulimit memlock=-1
+# --cap-add SYS_NICE

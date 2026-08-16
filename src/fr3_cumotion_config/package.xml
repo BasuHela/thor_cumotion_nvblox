@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd"
+  schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>fr3_cumotion_config</name>
+  <version>0.1.0</version>
+  <description>Non-actuating cuMotion configuration for a Franka Research 3 with Franka Hand.</description>
+  <maintainer email="basuhela1999@gmail.com">basu</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>franka_description</build_depend>
+  <build_depend>xacro</build_depend>
+
+  <exec_depend>franka_description</exec_depend>
+  <exec_depend>isaac_ros_cumotion</exec_depend>
+  <exec_depend>isaac_ros_cumotion_interfaces</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <!-- OPTIONAL: only launch/fr3_cumotion_moveit.launch.py needs these, and it
+       additionally requires the franka_ros2 stack (franka_fr3_moveit_config),
+       which this minimal repo does NOT ship. The headline perception+planning
+       path (launch/fr3_cumotion.launch.py) needs none of them. Install
+       franka_ros2 separately and uncomment to use the MoveIt integration.
+  <exec_depend>franka_fr3_moveit_config</exec_depend>
+  <exec_depend>isaac_ros_cumotion_moveit</exec_depend>
+  <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>ros2controlcli</exec_depend>
+  -->
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

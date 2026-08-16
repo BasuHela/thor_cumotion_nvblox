@@ -1,0 +1,16 @@
+planning_plugins:
+  - isaac_ros_cumotion_moveit/CumotionPlanner
+request_adapters:
+  - default_planning_request_adapters/ValidateWorkspaceBounds
+  - default_planning_request_adapters/CheckStartStateBounds
+  - default_planning_request_adapters/CheckStartStateCollision
+  - default_planning_request_adapters/ResolveConstraintFrames
+response_adapters:
+  # Re-time cuMotion's geometric result with the request's velocity and
+  # acceleration scaling factors. In particular, this produces a stopped
+  # trajectory endpoint that JointTrajectoryController can safely accept.
+  - default_planning_response_adapters/AddTimeOptimalParameterization
+  - default_planning_response_adapters/ValidateSolution
+  - default_planning_response_adapters/DisplayMotionPath
+start_state_max_bounds_error: 0.1
+num_steps: 32
